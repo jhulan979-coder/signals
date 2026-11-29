@@ -148,6 +148,7 @@ function sv(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
 function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
 function scale(){return typeof window.SIG_DELAY==='number'?window.SIG_DELAY/450:1}
 var LAST={};
+var RL={gap:450,hits:0};
 async function gap(k,ms){var w=(LAST[k]||0)+ms*scale()-Date.now();if(w>0)await sleep(w);LAST[k]=Date.now()}
 function f2(x){return (Math.round(x*100)/100).toFixed(2)}
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
@@ -169,29 +170,33 @@ async function http(method,url,headers,body){
  var cap=window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.CapacitorHttp;
  if(cap&&cap.request){
   var r=await cap.request({url:url,method:method,headers:headers,data:body});
-  var d=r.data;if(typeof d==='string'){try{d=JSON.parse(d)}catch(e){}}
-  return {status:r.status,json:d};
+  var d=r.data,raw='';if(typeof d==='string'){raw=d;try{d=JSON.parse(d)}catch(e){d=null}}
+  return {status:r.status,json:(d&&typeof d==='object')?d:null,raw:raw};
  }
  var res;
  try{res=await fetch(url,{method:method,headers:headers,body:body?JSON.stringify(body):undefined})}
  catch(e){throw new Error('Browser ne request roki ya internet nahi hai (CORS ya network)')}
- var j=null;try{j=await res.json()}catch(e){}
- return {status:res.status,json:j};
+ var tx='',j=null;try{tx=await res.text();j=JSON.parse(tx)}catch(e){}
+ return {status:res.status,json:j,raw:tx};
 }
 function hdr(auth){
  var h={'Content-Type':'application/json','Accept':'application/json','X-UserType':'USER','X-SourceID':'WEB','X-ClientLocalIP':'127.0.0.1','X-ClientPublicIP':S.pubIp||'127.0.0.1','X-MACAddress':'00:00:00:00:00:00','X-PrivateKey':ld('sig_key','')};
  if(auth)h['Authorization']='Bearer '+S.jwt;
  return h;
 }
+function isRate(msg,status){return status===429||status===403||/access rate|exceeding|rate limit|too many|AB1004/i.test(msg||'')}
 async function api(path,body,auth){
  var last=null;
- for(var k=0;k<4;k++){
-  var r=await http('POST',BASE+path,hdr(auth),body);
-  var j=r.json;
+ for(var k=0;k<7;k++){
+  var r=await http('POST',BASE+path,hdr(auth),body),j=r.json;
   if(j&&(j.status===true||j.success===true))return j;
-  var msg=(j&&(j.message||''))+' '+(j&&(j.errorcode||j.errorCode)||'');
+  var msg=((j&&(j.message||''))||'')+' '+((j&&(j.errorcode||j.errorCode))||'')+' '+(j?'':String(r.raw||'').slice(0,120));
   last=new Error((msg.trim()||('HTTP '+r.status)));
-  if(/access rate|exceeding|rate limit|AB1004/i.test(msg)||r.status===429){await sleep(1500*(k+1)*Math.max(scale(),0.01));continue}
+  if(isRate(msg,r.status)){
+   RL.hits++;RL.gap=Math.min(2500,Math.max(RL.gap,700)*1.5);last.rate=true;
+   await sleep(Math.min(20000,2500*Math.pow(1.7,k))*Math.max(scale(),0.01));
+   continue;
+  }
   throw last;
  }
  throw last;
@@ -221,11 +226,12 @@ async function fetchRange(token,a,b,depth){
  if(b<today)rows=await idbGet(key);
  if(rows)return rows;
  try{
-  await gap('c',450);
+  await gap('c',RL.gap);
   var j=await api('/rest/secure/angelbroking/historical/v1/getCandleData',{exchange:'NSE',symboltoken:String(token),interval:'FIVE_MINUTE',fromdate:a+' 09:15',todate:b+' 15:30'},true);
   rows=j.data||[];
+  RL.gap=Math.max(450,RL.gap*0.96);
  }catch(e){
-  if(/AG8001|AB8050|Invalid Token/i.test(e.message)||a===b||depth>=3)throw e;
+  if(e.rate||/AG8001|AB8050|Invalid Token/i.test(e.message)||a===b||depth>=3)throw e;
   var n=Math.round((new Date(b)-new Date(a))/86400000),h=Math.floor(n/2),m=addDays(a,h);
   var r1=await fetchRange(token,a,m,depth+1),r2=await fetchRange(token,addDays(m,1),b,depth+1);
   S.cd=Math.max(1,Math.min(S.cd||30,h+1));
@@ -899,5 +905,6 @@ window.SIG={detect:detect,firstBreak:firstBreak,explain:explain,simulate:simulat
 <script src="fib.js"></script>
 <script src="home.js"></script>
 <script src="fixes.js"></script>
+<script src="live2.js"></script>
 </body>
 </html>
