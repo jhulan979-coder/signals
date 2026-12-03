@@ -139,6 +139,8 @@ function draw(){
   if(idx>=s0&&idx<s1){g.fillStyle=buy?'#3ddc84':'#ff5252';g.beginPath();if(buy){g.moveTo(xx,yy+4);g.lineTo(xx-6,yy+14);g.lineTo(xx+6,yy+14)}else{g.moveTo(xx,yy-4);g.lineTo(xx-6,yy-14);g.lineTo(xx+6,yy-14)}g.closePath();g.fill();g.fillStyle='#fff';g.font='bold 9px sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText((s.idx?(buy?'CALL':'PUT'):(buy?'BUY':'SELL'))+' '+x.src,xx,buy?yy+22:yy-22);g.font='10px sans-serif'}
   [[s.entry,'#ffffff','Entry'],[s.sl,'#ff5252','SL'],[s.tgt,'#3ddc84','Target']].forEach(function(l){var x0=Math.max(L,Math.min(xx,xE));g.strokeStyle=l[1];g.lineWidth=1.2;g.setLineDash([]);g.beginPath();g.moveTo(x0,Y(l[0]));g.lineTo(xE,Y(l[0]));g.stroke();g.fillStyle=l[1];g.textAlign='right';g.textBaseline='middle';g.font='bold 9px sans-serif';g.fillText(l[2]+' '+f2(l[0]),xE-2,Y(l[0])-6);g.font='10px sans-serif'});
  });
+  // support/resistance levels (Levels card se)
+ (window.HLV||[]).forEach(function(l){if(l.y<lo||l.y>hi)return;g.strokeStyle=l.c;g.lineWidth=1;g.setLineDash([2,3]);g.beginPath();g.moveTo(L,Y(l.y));g.lineTo(xE,Y(l.y));g.stroke();g.setLineDash([]);g.fillStyle=l.c;g.textAlign='left';g.textBaseline='middle';g.font='bold 9px sans-serif';g.fillText(l.t,L+2,Y(l.y)-6);g.font='10px sans-serif'});
  // last price tag
  var last=cs[n-1],ly=Y(last.c);g.strokeStyle=last.c>=last.o?'#3ddc84':'#ff5252';g.setLineDash([2,3]);g.lineWidth=1;g.beginPath();g.moveTo(L,ly);g.lineTo(W-R,ly);g.stroke();g.setLineDash([]);
  g.fillStyle=g.strokeStyle;g.fillRect(W-R,ly-8,R-2,16);g.fillStyle='#101316';g.font='bold 10px sans-serif';g.textAlign='left';g.textBaseline='middle';g.fillText(f2(last.c),W-R+3,ly);g.font='10px sans-serif';
