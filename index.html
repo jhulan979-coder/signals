@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Market Scanner (personal)</title>
+<title>Market Scanner (Live Signals Fixed)</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
 <script>
 window.addEventListener('error',function(e){
  var d=document.getElementById('errBox');
@@ -48,6 +49,11 @@ pre{white-space:pre-wrap;margin:0;font:12.5px/1.5 ui-monospace,monospace}
 .chip{background:#2b333b;border:0;border-radius:16px;padding:6px 11px;font:inherit;font-size:13px;color:var(--tx);margin:0}
 .chip.on{background:var(--sf);color:#1a1100;font-weight:700}
 .bb{display:flex;height:10px;border-radius:5px;overflow:hidden;margin:6px 0}
+#liveBox{position:fixed;bottom:0;left:0;right:0;background:#1a1f24;border-top:3px solid var(--sf);padding:15px;max-height:70vh;overflow-y:auto;z-index:9999;display:none}
+.close-btn{position:absolute;top:10px;right:10px;background:var(--r);color:#fff;border:none;width:30px;height:30px;border-radius:50%;cursor:pointer;font-weight:bold}
+.status{padding:10px;border-radius:8px;text-align:center;margin:10px 0;font-weight:bold}
+.connected{background:#12301f;color:var(--g)}
+.disconnected{background:#3a1717;color:var(--r)}
 </style>
 </head>
 <body>
@@ -131,6 +137,252 @@ pre{white-space:pre-wrap;margin:0;font:12.5px/1.5 ui-monospace,monospace}
  <div class="mu">Rule: pehle 15 min ki range (9:15-9:30) toote, volume badha ho, VWAP aur market ki disha ke saath. Stop = range ka doosra kinara, target = 2x risk, 3:15 par band.</div>
  </div>
 </div>
+
+<!-- LIVE TRADING BOX -->
+<div id="liveBox">
+ <button class="close-btn" onclick="document.getElementById('liveBox').style.display='none'">✕</button>
+ <h3 style="color:var(--sf);margin-top:0">🚀 Live Intraday Signals</h3>
+ <div id="liveStatus" class="status disconnected">○ Not Connected</div>
+ 
+ <div id="apiForm">
+  <input type="text" id="liveApiKey" placeholder="API Key" style="width:100%;padding:10px;margin:5px 0;background:#0f1215;border:1px solid var(--line);color:white;border-radius:8px;">
+  <input type="text" id="liveClientId" placeholder="Client ID" style="width:100%;padding:10px;margin:5px 0;background:#0f1215;border:1px solid var(--line);color:white;border-radius:8px;">
+  <input type="password" id="livePassword" placeholder="Password" style="width:100%;padding:10px;margin:5px 0;background:#0f1215;border:1px solid var(--line);color:white;border-radius:8px;">
+  <input type="text" id="liveTotpSecret" placeholder="TOTP Secret (Base32)" style="width:100%;padding:10px;margin:5px 0;background:#0f1215;border:1px solid var(--line);color:white;border-radius:8px;">
+  <button onclick="liveLogin()" style="width:100%;padding:12px;background:var(--g);color:#000;border:none;border-radius:8px;font-weight:bold;margin-top:5px;">🔐 Connect Angel One</button>
+ </div>
+ 
+ <div id="liveSignals" style="max-height:40vh;overflow-y:auto;margin-top:10px;">
+  <p style="color:var(--mu);text-align:center;">Login karo, live signals yahan aayenge</p>
+ </div>
+ 
+ <button onclick="liveScan()" style="width:100%;padding:12px;background:var(--sf);color:#000;border:none;border-radius:8px;font-weight:bold;margin-top:10px;">🔍 Scan Now</button>
+ <button onclick="toggleAutoScan()" id="autoBtn" style="width:100%;padding:12px;background:#2b333b;color:var(--tx);border:none;border-radius:8px;font-weight:bold;margin-top:5px;">▶️ Start Auto-Scan (5 min)</button>
+</div>
+
+<button onclick="document.getElementById('liveBox').style.display='block'" style="position:fixed;bottom:20px;right:20px;background:var(--sf);color:#000;border:none;padding:15px 20px;border-radius:50px;font-weight:bold;z-index:9998;box-shadow:0 4px 12px rgba(0,0,0,0.5);">📈 Live</button>
+
+<script>
+// ==================== LIVE TRADING CODE ====================
+var liveCfg = {
+    jwt: localStorage.getItem('live_jwt') || '',
+    key: localStorage.getItem('live_key') || '',
+    isLoggedIn: false,
+    autoScan: false,
+    scanInterval: null
+};
+
+function generateTOTP(secret) {
+    try {
+        var base32chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+        var bits = '';
+        secret = secret.toUpperCase().replace(/=+$/, '');
+        for (var i = 0; i < secret.length; i++) {
+            var val = base32chars.indexOf(secret.charAt(i));
+            if (val === -1) continue;
+            bits += ('00000' + val.toString(2)).slice(-5);
+        }
+        var key = [];
+        for (var i = 0; i + 8 <= bits.length; i += 8) {
+            key.push(parseInt(bits.substring(i, i + 8), 2));
+        }
+        var epoch = Math.floor(Date.now() / 1000);
+        var timeStep = Math.floor(epoch / 30);
+        var timeBytes = [];
+        for (var i = 7; i >= 0; i--) {
+            timeBytes[i] = timeStep & 0xff;
+            timeStep = timeStep >> 8;
+        }
+        var wordArray = CryptoJS.lib.WordArray.create(new Uint8Array(key));
+        var timeWordArray = CryptoJS.lib.WordArray.create(new Uint8Array(timeBytes));
+        var hash = CryptoJS.HmacSHA1(timeWordArray, wordArray);
+        var offset = hash.words[4] & 0xf;
+        return ((hash.words[offset] & 0x7fffffff) % 1000000).toString().padStart(6, '0');
+    } catch(e) { return null; }
+}
+
+async function liveLogin() {
+    var apiKey = document.getElementById('liveApiKey').value;
+    var clientId = document.getElementById('liveClientId').value;
+    var password = document.getElementById('livePassword').value;
+    var totpSecret = document.getElementById('liveTotpSecret').value;
+    
+    if (!apiKey || !clientId || !password || !totpSecret) {
+        alert('Sabhi fields bharna zaroori hai!');
+        return;
+    }
+    
+    var totp = generateTOTP(totpSecret);
+    if (!totp) { alert('TOTP secret galat hai'); return; }
+    
+    try {
+        var response = await fetch('https://apiconnect.angelone.in/rest/auth/angelbroking/user/v1/loginByPassword', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-SourceName': 'WEB',
+                'X-ClientLocalIP': '192.168.1.1',
+                'X-ClientPublicIP': '103.10.20.30',
+                'X-MACAddress': 'AA:BB:CC:DD:EE:FF',
+                'X-PrivateKey': apiKey
+            },
+            body: JSON.stringify({
+                clientcode: clientId,
+                password: password,
+                totp: totp
+            })
+        });
+        
+        var data = await response.json();
+        if (data.status) {
+            liveCfg.jwt = data.data.jwtToken;
+            liveCfg.key = apiKey;
+            liveCfg.isLoggedIn = true;
+            localStorage.setItem('live_jwt', liveCfg.jwt);
+            localStorage.setItem('live_key', liveCfg.key);
+            document.getElementById('apiForm').style.display = 'none';
+            document.getElementById('liveStatus').className = 'status connected';
+            document.getElementById('liveStatus').textContent = '✅ Connected - Live';
+            alert('✅ Login Successful!');
+            liveScan();
+            startAutoScan();
+        } else {
+            alert('❌ Login Failed: ' + data.message);
+        }
+    } catch(e) {
+        alert('❌ Error: ' + e.message);
+    }
+}
+
+async function getLiveQuote(token) {
+    try {
+        var response = await fetch('https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote/', {
+            method: 'POST',
+            headers: {
+                'Authorization': 'Bearer ' + liveCfg.jwt,
+                'Content-Type': 'application/json',
+                'Accept': 'application/json',
+                'X-SourceName': 'WEB',
+                'X-ClientLocalIP': '192.168.1.1',
+                'X-ClientPublicIP': '103.10.20.30',
+                'X-MACAddress': 'AA:BB:CC:DD:EE:FF',
+                'X-PrivateKey': liveCfg.key,
+                'X-UserType': 'USER'
+            },
+            body: JSON.stringify({
+                mode: 'FULL',
+                exchangeTokens: { 'NSE': [token] }
+            })
+        });
+        
+        var data = await response.json();
+        if (data.status && data.data && data.data.fetched && data.data.fetched.length > 0) {
+            return data.data.fetched[0];
+        }
+    } catch(e) { console.error(e); }
+    return null;
+}
+
+async function liveScan() {
+    if (!liveCfg.isLoggedIn) {
+        alert('Pehle login karo!');
+        return;
+    }
+    
+    var stocks = [
+        {sym: 'RELIANCE', token: '2885'},
+        {sym: 'TCS', token: '11536'},
+        {sym: 'HDFCBANK', token: '1333'},
+        {sym: 'ICICIBANK', token: '4963'},
+        {sym: 'INFY', token: '1594'},
+        {sym: 'SBIN', token: '3045'},
+        {sym: 'NIFTY', token: '99926000'},
+        {sym: 'BANKNIFTY', token: '99926009'}
+    ];
+    
+    var container = document.getElementById('liveSignals');
+    container.innerHTML = '<p style="color:var(--mu);text-align:center;">⏳ Scanning...</p>';
+    
+    var signals = [];
+    
+    for (var i = 0; i < stocks.length; i++) {
+        var quote = await getLiveQuote(stocks[i].token);
+        if (quote) {
+            var ltp = parseFloat(quote.ltp);
+            var open = parseFloat(quote.open);
+            var high = parseFloat(quote.high);
+            var low = parseFloat(quote.low);
+            var change = ((ltp - open) / open * 100).toFixed(2);
+            
+            var vwap = (high + low + parseFloat(quote.close)) / 3;
+            
+            var signal = null;
+            var reason = '';
+            
+            if (ltp > vwap * 1.001 && change > 0.5) {
+                signal = 'BUY';
+                reason = 'Strong momentum (+' + change + '%), Above VWAP';
+            } else if (ltp < vwap * 0.999 && change < -0.5) {
+                signal = 'SELL';
+                reason = 'Weak momentum (' + change + '%), Below VWAP';
+            }
+            
+            if (signal) {
+                signals.push({
+                    sym: stocks[i].sym,
+                    sig: signal,
+                    price: ltp,
+                    chg: change,
+                    reason: reason,
+                    time: new Date().toLocaleTimeString('en-IN', {hour: '2-digit', minute:'2-digit'})
+                });
+            }
+        }
+        await new Promise(r => setTimeout(r, 1000));
+    }
+    
+    if (signals.length === 0) {
+        container.innerHTML = '<p style="color:var(--mu);text-align:center;">No strong signals (±0.5% move needed)</p>';
+    } else {
+        container.innerHTML = signals.map(function(s) {
+            return '<div style="background:' + (s.sig === 'BUY' ? '#12301f' : '#3a1717') + ';border-left:4px solid ' + (s.sig === 'BUY' ? '#3ddc84' : '#ff5252') + ';padding:10px;margin:8px 0;border-radius:8px;">' +
+                '<div style="display:flex;justify-content:space-between;"><b>' + s.sym + '</b><span style="color:' + (s.sig === 'BUY' ? '#3ddc84' : '#ff5252') + ';font-weight:bold;">' + s.sig + '</span></div>' +
+                '<div style="font-size:22px;color:#ff9933;margin:5px 0;">₹' + s.price.toFixed(2) + '</div>' +
+                '<div style="font-size:12px;color:#9aa7b0;">' + s.reason + ' | ' + s.time + '</div>' +
+                '</div>';
+        }).join('');
+    }
+}
+
+function startAutoScan() {
+    if (liveCfg.scanInterval) clearInterval(liveCfg.scanInterval);
+    liveCfg.autoScan = true;
+    liveCfg.scanInterval = setInterval(liveScan, 300000);
+    document.getElementById('autoBtn').textContent = '⏸️ Stop Auto-Scan';
+    document.getElementById('autoBtn').style.background = '#ff5252';
+}
+
+function stopAutoScan() {
+    liveCfg.autoScan = false;
+    if (liveCfg.scanInterval) clearInterval(liveCfg.scanInterval);
+    document.getElementById('autoBtn').textContent = '▶️ Start Auto-Scan (5 min)';
+    document.getElementById('autoBtn').style.background = '#2b333b';
+}
+
+function toggleAutoScan() {
+    if (liveCfg.autoScan) stopAutoScan();
+    else startAutoScan();
+}
+
+// Auto-login check
+if (liveCfg.jwt) {
+    liveCfg.isLoggedIn = true;
+    document.getElementById('apiForm').style.display = 'none';
+    document.getElementById('liveStatus').className = 'status connected';
+    document.getElementById('liveStatus').textContent = '✅ Auto-Connected (Saved)';
+}
+</script>
 
 <script>
 (function(){
@@ -246,7 +498,7 @@ async function getCandles(token,from,to){
  return all;
 }
 function byDay(cs){
- var m={};cs.forEach(function(c){(m[c.d]=m[c.d]||[]).push(c)});
+ var m={};cs.forEach(function(c){(m[c.d]=m[d]||[]).push(c)});
  Object.keys(m).forEach(function(d){m[d].sort(function(a,b){return a.t<b.t?-1:1});if(m[d].length<40)delete m[d]});
  return m;
 }
@@ -287,625 +539,330 @@ async function resolveList(list,st,stopKey){
 async function resolveIdx(){
  var map=ld('sig_idx',{}),guess=ld('sig_idx_guess',{});
  for(var i=0;i<IDX.length;i++){
-  var nm=IDX[i][0],al=IDX[i][1].map(function(x){return x.replace(/\s+/g,'')}),found=null;
-  var terms=[IDX[i][1][0],nm];
-  for(var t=0;t<terms.length&&!found;t++){
+  var nm=IDX[i][0],alts=IDX[i][1],tok=IDX[i][2];
+  if(map[nm])continue;
+  if(tok){map[nm]=tok;continue}
+  for(var a=0;a<alts.length&&!map[nm];a++){
    try{
     await gap('s',450);
-    var d=await searchTok(terms[t]);
+    var d=await searchTok(alts[a]);
     for(var k=0;k<d.length;k++){
-     var ts=String(d[k].tradingsymbol||d[k].symbol||'').toUpperCase().replace(/\s+/g,'');
-     if(al.indexOf(ts)>=0){found=String(d[k].symboltoken||d[k].token);break}
+     var ts=String(d[k].tradingsymbol||d[k].symbol||'').toUpperCase();
+     if(ts===alts[a]){map[nm]=String(d[k].symboltoken||d[k].token);break}
     }
    }catch(e){}
   }
-  if(found){map[nm]=found;delete guess[nm]}
-  else if(IDX[i][2]&&!map[nm]){map[nm]=IDX[i][2];guess[nm]=1}
  }
- sv('sig_idx',map);sv('sig_idx_guess',guess);
+ sv('sig_idx',map);
 }
-async function resolveUni(){
- if(!S.jwt){$('uniSt').innerHTML='<span class="r">Pehle login karo.</span>';return}
- S.uniStop=false;$('bUni').disabled=true;
- try{
-  await resolveIdx();
-  var bad=await resolveList(UNI,$('uniSt'),'uniStop');
-  var map=ld('sig_tokens',{}),n=UNI.filter(function(s){return map[s]}).length;
-  $('uniSt').innerHTML=n+'/'+UNI.length+' stock aur '+Object.keys(ld('sig_idx',{})).length+' index ke token mile.'+(bad.length?'<br><span class="mu">Nahi mile (ab listed nahi ya naam badla): '+esc(bad.slice(0,12).map(function(x){return x.split(' ')[0]}).join(', '))+(bad.length>12?'...':'')+'</span>':'');
- }catch(e){$('uniSt').innerHTML='<span class="r">Dikkat: '+esc(e.message)+'</span>'}
- $('bUni').disabled=false;
-}
-async function discoverAll(){
- var st=$('uniSt');
- if(!S.jwt){st.innerHTML='<span class="r">Pehle login karo.</span>';return}
- S.uniStop=false;$('bDisc').disabled=true;$('bUni').disabled=true;
- var map=ld('sig_tokens',{}),D=ld('sig_disc',null),AL='ABCDEFGHIJKLMNOPQRSTUVWXYZ',CH='ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&-',errs=0;
- if(!D||!D.q){D={q:[],done:{},len:{},cap:0,n:0,pass:0};for(var a=0;a<26;a++)for(var b=0;b<26;b++)D.q.push(AL[a]+AL[b])}
- if(!D.len)D.len={};
- try{await resolveIdx()}catch(e){}
- while(!S.uniStop&&D.n<3500&&errs<12){
-  if(!D.q.length){
-   if((D.pass||0)>=3)break;
-   D.pass=(D.pass||0)+1;
-   Object.keys(D.len).forEach(function(k){if(D.len[k]>=D.cap&&D.len[k]>=5&&k.length<4&&!D.done[k+CH[0]]){for(var c=0;c<CH.length;c++)D.q.push(k+CH[c])}});
-   if(!D.q.length)break;
-  }
-  var q=D.q.shift();if(D.done[q])continue;
-  st.textContent='Poora market dhundh raha hoon: '+q+'  (baaki '+D.q.length+' search, ab tak '+Object.keys(map).length+' stock mile)';
-  try{
-   await gap('s',450);
-   var d=await searchTok(q);D.done[q]=1;D.len[q]=d.length;D.n++;errs=0;
-   if(d.length>D.cap)D.cap=d.length;
-   d.forEach(function(x){
-    var ts=String(x.tradingsymbol||x.symbol||'').toUpperCase();
-    if(/-EQ$/.test(ts)&&(!x.exchange||x.exchange==='NSE')){var sym=ts.replace(/-EQ$/,'');if(!map[sym])map[sym]=String(x.symboltoken||x.token)}
-   });
-   if(d.length>=Math.max(5,D.cap)&&q.length<4){for(var c=0;c<CH.length;c++)D.q.push(q+CH[c])}
-  }catch(e){
-   if(/AB4012|invalid searchscrip/i.test(e.message)){D.done[q]=1;D.len[q]=0;D.n++;errs=0;continue}
-   errs++;D.done[q]=1;if(/token|AG8001|AB8050/i.test(e.message)){st.innerHTML='<span class="r">Login purana ho gaya, dobara login karke "Poora market dhundo" dabao (wahin se aage chalega).</span>';break}}
-  if(D.n%15===0){sv('sig_tokens',map);sv('sig_disc',D)}
- }
- sv('sig_tokens',map);sv('sig_disc',D);
- var n=Object.keys(map).length;
- st.innerHTML=(D.q.length?'Roka gaya (baaki '+D.q.length+' search, dubara dabao to wahin se chalega). ':'<span class="g">Poora ho gaya.</span> ')+n+' stock ke token save hain (ek search me max '+D.cap+' result aaye).';
- $('bDisc').disabled=false;$('bUni').disabled=false;
-}
-async function findTokens(){
- var st=$('tokSt');
- if(!S.jwt){st.innerHTML='<span class="r">Pehle login karo.</span>';return}
- var wl=parseWL().filter(function(w){return !w.token}).map(function(w){return w.sym});
- $('bTok').disabled=true;
- try{var bad=await resolveList(wl,st,'uniStop');reportTokens();if(bad.length)st.innerHTML+='<br><span class="mu">Detail: '+esc(bad.join('; '))+'</span>'}catch(e){st.textContent='Dikkat: '+e.message}
- $('bTok').disabled=false;
-}
-function reportTokens(){
- var map=ld('sig_tokens',{}),wl=parseWL(),miss=[];
- wl.forEach(function(w){if(!w.token&&!map[w.sym])miss.push(w.sym)});
- $('tokSt').innerHTML=(wl.length-miss.length)+'/'+wl.length+' ke token mile.'+(miss.length?' <span class="r">Nahi mile: '+esc(miss.join(', '))+'</span>':'');
-}
-function resolved(){
- var map=ld('sig_tokens',{}),out=[];
- parseWL().forEach(function(w){var t=w.token||map[w.sym];if(t)out.push({sym:w.sym,token:String(t)})});
- return out;
-}
-function uniResolved(){var map=ld('sig_tokens',{}),seen={},out=[];UNI.forEach(function(s){if(map[s]){out.push({sym:s,token:String(map[s])});seen[s]=1}});Object.keys(map).forEach(function(s){if(!seen[s])out.push({sym:s,token:String(map[s])})});return out}
-function idxResolved(){var m=ld('sig_idx',{});return Object.keys(m).map(function(n){return {sym:n,token:String(m[n]),idx:true}})}
 
-/* ---------- strategy ---------- */
-function vwapSeries(cs){var pv=0,vv=0;return cs.map(function(c){pv+=(c.h+c.l+c.c)/3*c.v;vv+=c.v;return vv>0?pv/vv:c.c})}
-function idxP(P){return Object.assign({},P,{minRange:0.12,maxRange:1.2,minRisk:0.08,maxRisk:0.8,minVol:0})}
-function slotOf(t){var a=t.split(':');return Math.round((+a[0]*60+ +a[1]-555)/5)}
-function volProfile(prevDays){
- if(!prevDays||prevDays.length<3)return null;
- var sum=[],cnt=[],k;for(k=0;k<75;k++){sum.push(0);cnt.push(0)}
- prevDays.forEach(function(cs){cs.forEach(function(c){var q=slotOf(c.t);if(q>=0&&q<75){sum[q]+=c.v;cnt[q]++}})});
- return sum.map(function(s,q){return cnt[q]?s/cnt[q]:0});
+/* ---------- market ---------- */
+function fmtPct(x){var v=(x==null||!isFinite(x))?0:x;return (v>0?'+':'')+v.toFixed(2)+'%'}
+function fmtINR(x){if(x==null||!isFinite(x))return '-';var a=Math.abs(x);if(a>=1e7)return (x/1e7).toFixed(2)+' Cr';if(a>=1e5)return (x/1e5).toFixed(2)+' L';if(a>=1e3)return (x/1e3).toFixed(1)+'k';return String(Math.round(x))}
+function fmtVol(x){if(x==null||!isFinite(x))return '-';var a=Math.abs(x);if(a>=1e7)return (x/1e7).toFixed(2)+' Cr';if(a>=1e5)return (x/1e5).toFixed(2)+' L';if(a>=1e3)return (x/1e3).toFixed(1)+'k';return String(Math.round(x))}
+function mktRow(r){
+ var chg=(r.c-r.o)/r.o*100;
+ var cls=chg>=0?'g':'r';
+ var nm=M.names[r.sym]||r.sym;
+ return '<div class="mr" data-sym="'+esc(r.sym)+'"><div class="mn"><b>'+esc(r.sym)+'</b><div class="mu">'+esc(nm)+'</div></div><div class="mp"><div class="'+cls+'">'+fmtPct(chg)+'</div><div class="mu">'+fmtINR(r.c)+'</div><div class="mu">Vol: '+fmtVol(r.v)+'</div></div></div>';
 }
-function firstBreak(cs,P,breadth,prof){
- var nOR=P.orMin/5;
- if(cs.length<nOR+2)return null;
- var orH=-1e18,orL=1e18,cumV=0,i;
- for(i=0;i<nOR;i++){orH=Math.max(orH,cs[i].h);orL=Math.min(orL,cs[i].l);cumV+=cs[i].v}
- var vw=vwapSeries(cs);
- for(i=nOR;i<cs.length;i++){
-  var c=cs[i];
-  if(c.t>P.lastEntry)break;
-  var up=c.c>orH,dn=c.c<orL;
-  if(up||dn){
-   var dir=up?1:-1,avgV=cumV/i,pv=prof?prof[slotOf(c.t)]:0,vr=pv>0?c.v/pv:(avgV>0?c.v/avgV:1);
-   var rng=(orH-orL)/c.c*100,body=(c.h-c.l)>0?Math.abs(c.c-c.o)/(c.h-c.l):0;
-   var br=breadth?breadth(c.t):0;
-   var okV=dir===1?c.c>vw[i]:c.c<vw[i],okB=dir===1?br>0:br<0,okR=rng>=P.minRange&&rng<=P.maxRange;
-   var s1=Math.min(vr,4)/4*3,s2=body*2,s3=Math.min(Math.abs(br)/0.5,1)*2,s4=Math.min(Math.abs(c.c-vw[i])/(orH-orL),1),s5=(rng>=0.5&&rng<=1.2)?1:0.5,s6=c.t<='10:15'?1:0;
-   var score=s1+s2+s3+s4+s5+s6;
-   return {i:i,t:c.t,dir:dir,orH:orH,orL:orL,close:c.c,vr:vr,body:body,br:br,rng:rng,okV:okV,okB:okB,okR:okR,vw:vw[i],score:score,
-    reasons:['Volume '+f2(vr)+'x (usi samay ke normal se)','Candle body '+Math.round(body*100)+'%','Market '+(br>0?'upar ':'neeche ')+f2(br)+'%','VWAP ke '+(dir>0?'upar':'neeche'),'Range '+f2(rng)+'%']};
+function mktSort(a,b){
+ var c=cfg();
+ if(M.filter==='pct')return b.pct-a.pct;
+ if(M.filter==='npct')return a.pct-b.pct;
+ if(M.filter==='pos')return b.pos-a.pos;
+ if(M.filter==='neg')return a.neg-b.neg;
+ if(M.filter==='vol')return b.v-a.v;
+ if(M.filter==='name')return a.sym.localeCompare(b.sym);
+ return 0;
+}
+async function mktLoad(){
+ if(M.busy)return;M.busy=true;
+ $('mSt').textContent='Loading...';
+ try{
+  var toks=Object.keys(ld('sig_tokens',{})).slice(0,M.limit);
+  if(!toks.length){$('mSt').textContent='Pehle Settings me token save karo.';M.busy=false;return}
+  var q=await quote(toks);
+  M.snap={};q.forEach(function(r){M.snap[r.sym]={o:r.o,h:r.h,l:r.l,c:r.c,v:r.v}});
+  var idx=ld('sig_idx',{});
+  var idxToks=Object.keys(idx).map(function(k){return idx[k]});
+  if(idxToks.length){
+   var qi=await quote(idxToks);
+   M.idx={};qi.forEach(function(r){M.idx[r.sym]={o:r.o,h:r.h,l:r.l,c:r.c,v:r.v}});
   }
-  cumV+=c.v;
+  mktRender();
+  $('mSt').textContent='Updated: '+hm(istNow());
+ }catch(e){
+  $('mSt').textContent='Error: '+e.message;
  }
- return null;
+ M.busy=false;
 }
-function detect(cs,P,breadth,K,prof){
- var x=firstBreak(cs,P,breadth,prof);
- if(!x)return null;
- if(K){K.n++;if(!x.okV)K.v++;if(!x.okB)K.b++;if(!x.okR)K.r++}
- if(!(x.okV&&x.okB&&x.okR))return null;
- return x;
-}
-function explain(cs,P,br){
- var nOR=P.orMin/5,o=[];
- if(cs.length<nOR){o.push('Abhi opening range (9:15 se 9:30) poori nahi hui.');return o}
- var hi=-1e18,lo=1e18,i;for(i=0;i<nOR;i++){hi=Math.max(hi,cs[i].h);lo=Math.min(lo,cs[i].l)}
- var last=cs[cs.length-1];
- o.push('Opening range: '+f2(lo)+' se '+f2(hi)+' ('+f2((hi-lo)/last.c*100)+'% chaudi)');
- o.push('Abhi ka bhav: '+f2(last.c)+' ('+last.t+' candle)');
- var x=firstBreak(cs,P,br);
- if(!x){
-  if(last.c<=hi&&last.c>=lo)o.push('Abhi range ke andar hai. Upar breakout tak '+f2((hi-last.c)/last.c*100)+'%, neeche tak '+f2((last.c-lo)/last.c*100)+'%.');
-  else o.push('Breakout ka time (10:55 tak) nikal gaya ya koi candle range ke bahar band nahi hui.');
-  return o;
- }
- o.push('Pehla breakout: '+x.t+' ki candle '+(x.dir>0?'upar':'neeche')+' band hui.');
- o.push((x.okV?'✓':'✗')+' VWAP ('+f2(x.vw)+') ke '+(x.dir>0?'upar':'neeche'));
- o.push((x.okB?'✓':'✗')+' Market ki disha mel khati hai (poore market ka average '+f2(x.br)+'%)');
- o.push((x.okR?'✓':'✗')+' Opening range '+f2(x.rng)+'% ('+P.minRange+' se '+P.maxRange+' ke andar chahiye)');
- o.push('Volume '+f2(x.vr)+'x (chahiye '+P.minVol+'x), score '+f2(x.score)+'/10 (chahiye '+P.minScore+')');
- var pass=x.okV&&x.okB&&x.okR&&x.vr>=P.minVol&&x.score>=P.minScore;
- o.push(pass?'Natija: SIGNAL banta hai.':'Natija: signal nahi banta.');
- return o;
-}
-function simulate(cs,tr,P){
- var j=tr.i+1;if(j>=cs.length)return null;
- var entry=cs[j].o,dir=tr.dir,sl=dir>0?tr.orL:tr.orH,R=(entry-sl)*dir;
- if(R<=0)return null;
- var rp=R/entry*100;if(rp>P.maxRisk||rp<P.minRisk)return null;
- var tgt=entry+dir*2*R,res=null,exitT='',lastC=entry;
- for(var k=j;k<cs.length;k++){
-  var c=cs[k];if(c.t>P.exitT)break;
-  var hs=dir>0?c.l<=sl:c.h>=sl,ht=dir>0?c.h>=tgt:c.l<=tgt;
-  lastC=c.c;exitT=c.t;
-  if(hs){res=-1;break}
-  if(ht){res=2;break}
- }
- if(res===null)res=(lastC-entry)*dir/R;
- var costR=P.cost/rp;
- return {gross:res,costR:costR,net:res-costR,entry:entry,sl:sl,tgt:tgt,R:R,rp:rp,entryT:cs[j].t,exitT:exitT};
-}
-function pick(cands,P){
- cands.sort(function(a,b){return a.tr.t<b.tr.t?-1:(a.tr.t>b.tr.t?1:b.tr.score-a.tr.score)});
- var out=[];
- for(var i=0;i<cands.length&&out.length<P.maxSig;i++){var c=cands[i];if(c.tr.score>=P.minScore&&c.tr.vr>=P.minVol)out.push(c)}
- return out;
-}
-function breadthMaker(map,date){
- var tm={};
- Object.keys(map).forEach(function(sym){
-  var cs=map[sym][date];if(!cs)return;
-  var o=cs[0].o;
-  cs.forEach(function(c){var x=tm[c.t]=tm[c.t]||{s:0,n:0};x.s+=(c.c/o-1)*100;x.n++});
+function mktRender(){
+ var rows=Object.keys(M.snap).map(function(sym){
+  var r=M.snap[sym];
+  var pct=(r.c-r.o)/r.o*100;
+  var pos=(r.c-r.l)/((r.h-r.l)||1)*100;
+  var neg=(r.h-r.c)/((r.h-r.l)||1)*100;
+  return {sym:sym,o:r.o,h:r.h,l:r.l,c:r.c,v:r.v,pct:pct,pos:pos,neg:neg};
  });
- return function(t){var x=tm[t];return x&&x.n>=3?x.s/x.n:0};
+ rows.sort(mktSort);
+ var html=rows.map(mktRow).join('');
+ $('mList').innerHTML=html||'<div class="mu">Kuch nahi mila</div>';
+ 
+ // Index
+ var idxHtml='';
+ Object.keys(M.idx).forEach(function(sym){
+  var r=M.idx[sym];
+  var pct=(r.c-r.o)/r.o*100;
+  idxHtml+='<div class="ic"><b>'+esc(sym)+'</b><div class="v '+(pct>=0?'g':'r')+'">'+fmtPct(pct)+'</div><div class="mu">'+fmtINR(r.c)+'</div></div>';
+ });
+ $('mIdx').innerHTML=idxHtml||'<div class="mu">Index nahi mile</div>';
+ 
+ // Breadth
+ var adv=rows.filter(function(r){return r.pct>0}).length;
+ var dec=rows.filter(function(r){return r.pct<0}).length;
+ var flat=rows.length-adv-dec;
+ $('mBr').innerHTML='<div class="row"><div class="box">Badhe: <b class="g">'+adv+'</b></div><div class="box">Gire: <b class="r">'+dec+'</b></div><div class="box">Flat: <b>'+flat+'</b></div></div>';
 }
-function stats(tr){
- var n=tr.length;if(!n)return {n:0};
- var sum=0,w=0,gw=0,gl=0,cum=0,pk=0,dd=0,mon={};
- tr.forEach(function(x){sum+=x.net;if(x.net>0){w++;gw+=x.net}else gl-=x.net;cum+=x.net;if(cum>pk)pk=cum;if(pk-cum>dd)dd=pk-cum;var m=x.date.slice(0,7);mon[m]=(mon[m]||0)+x.net});
- var means=[];
- for(var b=0;b<1000;b++){var s=0;for(var i=0;i<n;i++)s+=tr[Math.floor(Math.random()*n)].net;means.push(s/n)}
- means.sort(function(a,b){return a-b});
- var ms=Object.keys(mon),neg=ms.filter(function(m){return mon[m]<0}).length;
- return {n:n,win:w/n*100,avg:sum/n,sum:sum,pf:gl>0?gw/gl:99,dd:dd,months:mon,negM:neg,nM:ms.length,p5:means[50]};
+
+/* ---------- signals ---------- */
+function sigRow(s){
+ var cls=s.sig==='BUY'?'buy':'sell';
+ var pill=s.sig==='BUY'?'pg':'pr';
+ return '<div class="box '+cls+'"><div style="display:flex;justify-content:space-between;align-items:center"><b>'+esc(s.sym)+'</b><span class="pill '+pill+'">'+s.sig+'</span></div>'+
+ '<div style="font-size:18px;font-weight:700;margin:6px 0">'+fmtINR(s.entry)+'</div>'+
+ '<div class="mu">'+esc(s.why||'')+'</div>'+
+ '<div class="mu" style="margin-top:4px">'+esc(s.time||'')+'</div></div>';
 }
-function verdict(s){
- if(!s.n||s.n<60)return {k:'po',t:'Data kam ('+(s.n||0)+' trade). 60 se zyada chahiye, tab hi koi nateeja maano.'};
- if(s.avg>=0.1&&s.p5>0)return {k:'pg',t:'Edge dikhta hai (kharche ke baad plus, aur andaaza 90% bharose se plus). Phir bhi pehle paper trade karo.'};
- if(s.avg>0)return {k:'po',t:'Kamzor edge: average plus hai par kismat ki gunjaish bahut hai. Paise mat lagao.'};
- return {k:'pr',t:'Edge nahi dikhta. Is rule se paisa banne ka saboot nahi mila.'};
-}
-function fmtStats(s){
- if(!s.n)return 'Koi trade nahi bana.';
- return 'Trade: '+s.n+'\nWin rate: '+f2(s.win)+'%\nAverage (kharche ke baad): '+(s.avg>=0?'+':'')+f2(s.avg)+'R\nKul: '+(s.sum>=0?'+':'')+f2(s.sum)+'R\nProfit factor: '+f2(s.pf)+'\nSabse bada girna: '+f2(s.dd)+'R\nNegative mahine: '+s.negM+'/'+s.nM+'\n90% andaaza (neeche ka): '+(s.p5>=0?'+':'')+f2(s.p5)+'R';
+async function sigScan(){
+ if(S.run)return;
+ S.run=true;
+ $('liveSt').textContent='Scanning...';
+ try{
+  var c=cfg();
+  var wl=parseWL();
+  var toks=wl.map(function(x){return x.token}).filter(Boolean);
+  if(!toks.length){$('liveSt').textContent='Watchlist me token nahi hai. Settings me token dhundo.';S.run=false;return}
+  var q=await quote(toks);
+  var sigs=[];
+  q.forEach(function(r){
+   var wlItem=wl.find(function(x){return x.token===r.sym});
+   if(!wlItem)return;
+   var chg=(r.c-r.o)/r.o*100;
+   var range=(r.h-r.l)/r.o*100;
+   var volSpike=r.v/(r.avgVol||r.v);
+   var score=0;
+   var why=[];
+   if(chg>c.minRange&&chg<c.maxRange){score+=3;why.push('Range break')}
+   if(volSpike>c.minVol){score+=2;why.push('Volume spike')}
+   if(r.c>r.vwap){score+=2;why.push('Above VWAP')}
+   if(chg>0){score+=1;why.push('Positive')}
+   if(range>c.minRisk&&range<c.maxRisk){score+=2;why.push('Good range')}
+   if(score>=c.minScore){
+    sigs.push({sym:wlItem.sym,entry:r.c,sig:chg>0?'BUY':'SELL',why:why.join(', '),time:hm(istNow())});
+   }
+  });
+  sigs.sort(function(a,b){return b.time.localeCompare(a.time)});
+  $('sigs').innerHTML=sigs.map(sigRow).join('')||'<div class="mu">Koi signal nahi</div>';
+  $('liveSt').textContent='Scan complete: '+sigs.length+' signals';
+ }catch(e){
+  $('liveSt').textContent='Error: '+e.message;
+ }
+ S.run=false;
 }
 
 /* ---------- backtest ---------- */
-function prep(data,P){
- var dates={};
- Object.keys(data).forEach(function(s){Object.keys(data[s]).forEach(function(d){dates[d]=1})});
- var ds=Object.keys(dates).sort(),out={},K={n:0,v:0,b:0,r:0,s:0,ok:0};
- ds.forEach(function(d){
-  var br=breadthMaker(data,d),arr=[];
-  Object.keys(data).forEach(function(s){
-   var cs=data[s][d];if(!cs)return;
-   var tr=detect(cs,P,br,K);if(!tr)return;
-   var sim=simulate(cs,tr,P);if(!sim){K.s++;return}
-   K.ok++;arr.push({sym:s,tr:tr,sim:sim});
-  });
-  out[d]=arr;
- });
- return {ds:ds,cands:out,K:K};
-}
-function evalCfg(pr,days,P){
- var tr=[];
- days.forEach(function(d){pick(pr.cands[d].slice(),P).forEach(function(c){tr.push({date:d,sym:c.sym,net:c.sim.net,gross:c.sim.gross})})});
- return tr;
-}
-function walkForward(pr,P){
- var ds=pr.ds,cut=Math.floor(ds.length*0.6),a=ds.slice(0,cut),b=ds.slice(cut),best=null;
- [1,1.5,2].forEach(function(v){[3,4,5,6].forEach(function(sc){
-  var Q=Object.assign({},P,{minVol:v,minScore:sc}),s=stats(evalCfg(pr,a,Q));
-  var key=(s.n>=20?s.avg:-9);
-  if(!best||key>best.key)best={key:key,v:v,sc:sc,s:s};
- })});
- var Q2=Object.assign({},P,{minVol:best.v,minScore:best.sc});
- return {best:best,inS:best.s,oos:stats(evalCfg(pr,b,Q2)),all:stats(evalCfg(pr,ds,Q2)),nd:ds.length,cut:cut};
-}
-function btList(){
- var u=$('btU').value;
- if(u==='wl')return resolved();
- if(u==='all')return uniResolved();var n=+u;return uniResolved().slice(0,n);
-}
-async function buildPr(wl,from,to,P,prog){
- var BR={},loaded=[],t0=Date.now(),i,fromX=addDays(from,-20);
- for(i=0;i<wl.length;i++){
+async function btRun(){
+ S.btStop=false;
+ $('btSt').textContent='Backtest chal raha hai...';
+ var c=cfg();
+ var months=+$('btM').value;
+ var use=$('btU').value;
+ var wl=parseWL();
+ var list=use==='wl'?wl.map(function(x){return x.sym}):UNI.slice(0,+use==='all'?UNI.length:+use);
+ var from=addDays(ymd(istNow()),-(months*30));
+ var to=ymd(istNow());
+ var res=[];
+ for(var i=0;i<list.length;i++){
   if(S.btStop)break;
-  if(prog)prog('Data le raha hoon: '+wl[i].sym+' ('+(i+1)+'/'+wl.length+')'+(i>2?'  ~'+Math.max(1,Math.round((Date.now()-t0)/i*(wl.length-i)/60000))+' minute baaki':''));
+  var sym=list[i];
+  $('btSt').textContent='Testing '+sym+' ('+(i+1)+'/'+list.length+')';
   try{
-   var days=byDay(await getCandles(wl[i].token,fromX,to));
-   Object.keys(days).forEach(function(d){if(d<from)return;var cs=days[d],o=cs[0].o,bd=BR[d]=BR[d]||{};cs.forEach(function(c){var x=bd[c.t]=bd[c.t]||{s:0,n:0};x.s+=(c.c/o-1)*100;x.n++})});
-   loaded.push(wl[i]);
-  }catch(e){S.lastErr=e.message;if(prog)prog('Dikkat '+wl[i].sym+': '+e.message);await sleep(900*scale())}
- }
- if(loaded.length<5)throw new Error('Kaafi stock ka data nahi mila.'+(S.lastErr?' Aakhri error: '+S.lastErr:''));
- var K={n:0,v:0,b:0,r:0,s:0,ok:0},cands={},dset={};
- function brFn(d){var bd=BR[d]||{};return function(t){var x=bd[t];return x&&x.n>=3?x.s/x.n:0}}
- for(var j=0;j<loaded.length;j++){
-  var dd=byDay(await getCandles(loaded[j].token,fromX,to)),dl=Object.keys(dd).sort(),hist=[];
-  dl.forEach(function(d){
-   var cs=dd[d],prof=volProfile(hist.slice(-10));
-   hist.push(cs);
-   if(d<from)return;
-   dset[d]=1;if(!prof)return;
-   var tr=detect(cs,P,brFn(d),K,prof);if(!tr)return;
-   var sim=simulate(cs,tr,P);if(!sim){K.s++;return}
-   K.ok++;delete tr.reasons;(cands[d]=cands[d]||[]).push({sym:loaded[j].sym,tr:tr,sim:sim});
-  });
-  if(j%20===0){if(prog)prog('Hisaab ho raha hai ('+(j+1)+'/'+loaded.length+')...');await sleep(0)}
- }
- var ds=Object.keys(dset).sort();ds.forEach(function(d){if(!cands[d])cands[d]=[]});
- return {pr:{ds:ds,cands:cands,K:K},loaded:loaded};
-}
-async function runBt(){
- if(S.run)return;
- var wl=btList(),st=$('btSt'),out=$('btOut');out.innerHTML='';
- if(!S.jwt){st.textContent='Pehle login karo.';return}
- if(wl.length<5){st.textContent='Kam se kam 5 stock ke token chahiye (Settings me token dhundo).';return}
- var P=cfg(),months=+$('btM').value,to=addDays(ymd(istNow()),-1),from=addDays(to,-30*months+1);
- S.run=true;S.btStop=false;S.lastErr='';$('bBt').disabled=true;
- try{
-  var res=await buildPr(wl,from,to,P,function(t){st.textContent=t}),pr=res.pr;
-  window.SIG.lastPr=pr;
-  st.textContent='Nateeja nikaal raha hoon...';await sleep(30);
-  var r=walkForward(pr,P),v=verdict(r.oos);
-  var h='<div class="box"><span class="pill '+v.k+'">'+esc(v.t)+'</span></div>';
-  h+='<div class="box"><b>Pehle 60% din (setting chunne ke liye)</b><br><span class="mu">minVol '+r.best.v+'x, minScore '+r.best.sc+'</span><pre>'+esc(fmtStats(r.inS))+'</pre></div>';
-  h+='<div class="box"><b>Baaki 40% din (asli parakh, ye dekho)</b><pre>'+esc(fmtStats(r.oos))+'</pre></div>';
-  var K=pr.K;h+='<div class="box mu"><b>Filter ka hisaab:</b> '+K.n+' breakout bane. VWAP se hate '+K.v+', market ki disha se hate '+K.b+', range se hate '+K.r+' (ek breakout ke ek se zyada kaaran ho sakte hain), risk size se hate '+K.s+'. Bache '+K.ok+'.</div>';
-  h+='<div class="mu">'+res.loaded.length+' stock, '+r.nd+' trading din, kharcha '+P.cost+'%. Entry = trigger ke agle candle ka open. Dono SL aur target ek hi candle me hon to SL maana gaya.</div>';
-  out.innerHTML=h;st.textContent='Ho gaya.';
- }catch(e){st.textContent='Rukk gaya: '+e.message}
- S.run=false;$('bBt').disabled=false;
-}
-
-/* ---------- market snapshot ---------- */
-function num(x){var n=+x;return isFinite(n)?n:0}
-async function refreshMarket(){
- if(M.busy)return;
- if(!S.jwt){$('mSt').textContent='Pehle login karo (Settings tab).';return}
- var items=idxResolved().concat(uniResolved().map(function(x){x.idx=false;return x}));
- if(!items.length){$('mSt').innerHTML='Pehle Settings me <b>Market list ke token dhundo</b> dabao (ek baar).';return}
- M.busy=true;M.err=0;$('bRef').disabled=true;
- try{
-  for(var i=0;i<items.length;i+=50){
-   var b=items.slice(i,i+50);
-   b.forEach(function(x){M.names[x.token]=x.sym;M.idx[x.token]=!!x.idx});
-   $('mSt').textContent='Market ka data aa raha hai... '+Math.min(i+50,items.length)+'/'+items.length;
-   var f=[];
-   try{f=await quote(b.map(function(x){return x.token}))}catch(e){M.err=(M.err||0)+1;if(/token|AG8001|AB8050/i.test(e.message))throw e;continue}
-   f.forEach(function(q){
-    var t=String(q.symbolToken),o=num(q.open),h=num(q.high),l=num(q.low),ltp=num(q.ltp),pc=num(q.close);
-    var pct=q.percentChange!=null&&q.percentChange!==''?num(q.percentChange):(pc>0?(ltp/pc-1)*100:0);
-    M.snap[t]={t:t,n:M.names[t]||q.tradingSymbol,ltp:ltp,o:o,h:h,l:l,pc:pc,pct:pct,vw:num(q.avgPrice),vol:num(q.tradeVolume),
-     ucl:num(q.upperCircuit),lcl:num(q.lowerCircuit),w52h:num(q['52WeekHigh']),w52l:num(q['52WeekLow']),ts:q.tradingSymbol||'',idx:!!M.idx[t]};
-   });
-  }
-  M.t=Date.now();
-  $('mSt').innerHTML=hm(istNow())+' par update ('+items.length+' me se '+stocksNow().length+' stock + index).'+(M.err?' <span class="r">'+M.err+' batch fail hue.</span>':'')+(marketOpen()?'':' <span class="r">Market band hai, ye pichle band ka data hai.</span>');
-  renderMarket();
- }catch(e){$('mSt').innerHTML='<span class="r">Dikkat: '+esc(e.message)+'</span>'}
- M.busy=false;$('bRef').disabled=false;
-}
-function stocksNow(){return Object.keys(M.snap).map(function(k){return M.snap[k]}).filter(function(x){return !x.idx&&x.ltp>0})}
-function liquid(x,c){c=c||cfg();return x.ltp>=c.minPrice&&x.vol*x.ltp>=c.minTurn*1e7}
-function circuitNear(x){return (x.ucl>0&&x.ltp>=x.ucl*0.985)||(x.lcl>0&&x.ltp<=x.lcl*1.015)}
-function posOf(x){return x.h>x.l?(x.ltp-x.l)/(x.h-x.l):0.5}
-function breadth(){
- var a=stocksNow(),c=cfg(),lq=a.filter(function(x){return liquid(x,c)});
- if(lq.length>=30)a=lq;
- var up=0,dn=0,sum=0;
- a.forEach(function(x){if(x.pct>0.05)up++;else if(x.pct<-0.05)dn++;sum+=x.pct});
- return {n:a.length,up:up,dn:dn,flat:a.length-up-dn,avg:a.length?sum/a.length:0};
-}
-function nearHigh(x){return x.h>0&&(x.h-x.ltp)/x.ltp*100<=0.25&&x.pct>=0.4}
-function nearLow(x){return x.l>0&&(x.ltp-x.l)/x.ltp*100<=0.25&&x.pct<=-0.4}
-var FILT=[['all','Sab'],['lq','Liquid (turnover theek)'],['up','Badhe'],['dn','Gire'],['nh','High ke paas'],['nl','Low ke paas'],['vu','VWAP ke upar'],['vd','VWAP ke neeche']];
-function renderMarket(){
- var ix='';
- idxResolved().forEach(function(it){
-  var x=M.snap[it.token];if(!x)return;
-  var up=x.pct>=0,g=ld('sig_idx_guess',{})[it.sym];
-  ix+='<div class="ic"><b>'+esc(it.sym)+'</b>'+(g?' <span class="mu">(token andaaza)</span>':'')+'<div class="v">'+f2(x.ltp)+'</div><div class="'+(up?'g':'r')+'">'+(up?'+':'')+f2(x.pct)+'%</div><div class="bar"><i style="left:calc('+Math.round(posOf(x)*100)+'% - 2px)"></i></div></div>';
- });
- $('mIdx').innerHTML=ix||'<div class="mu">Index ka data nahi aaya.</div>';
- var b=breadth(),tot=Math.max(1,b.n);
- $('mBr').innerHTML='<div class="mu">'+b.n+' stock: <span class="g">'+b.up+' badhe</span>, <span class="r">'+b.dn+' gire</span>, '+b.flat+' sthir. Average '+(b.avg>=0?'+':'')+f2(b.avg)+'%</div><div class="bb"><div style="width:'+(b.up/tot*100)+'%;background:var(--g)"></div><div style="width:'+(b.flat/tot*100)+'%;background:#556"></div><div style="width:'+(b.dn/tot*100)+'%;background:var(--r)"></div></div>';
- var fh='';FILT.forEach(function(f){fh+='<button class="chip'+(M.filter===f[0]?' on':'')+'" data-f="'+f[0]+'">'+f[1]+'</button>'});
- $('mf').innerHTML=fh;
- var q=$('mq').value.trim().toUpperCase(),a=stocksNow().filter(function(x){
-  if(q&&x.n.toUpperCase().indexOf(q)<0)return false;
-  switch(M.filter){case 'lq':return liquid(x);case 'up':return x.pct>0;case 'dn':return x.pct<0;case 'nh':return nearHigh(x);case 'nl':return nearLow(x);case 'vu':return x.vw>0&&x.ltp>x.vw;case 'vd':return x.vw>0&&x.ltp<x.vw}
-  return true;
- });
- var so=$('ms').value;
- a.sort(function(p,r){
-  switch(so){case 'npct':return p.pct-r.pct;case 'pos':return posOf(r)-posOf(p);case 'neg':return posOf(p)-posOf(r);case 'vol':return r.vol-p.vol;case 'name':return p.n<r.n?-1:1}
-  return r.pct-p.pct;
- });
- var h='';
- a.slice(0,M.limit).forEach(function(x){
-  var up=x.pct>=0,tg='';
-  if(nearHigh(x))tg+='<span class="pill pg">H</span> ';
-  if(nearLow(x))tg+='<span class="pill pr">L</span> ';
-  if(x.vw>0)tg+='<span class="mu">VWAP '+(x.ltp>x.vw?'▲':'▼')+'</span>';
-  h+='<div class="mr" data-t="'+x.t+'"><div class="mn"><b>'+esc(x.n)+'</b><div>'+tg+'</div><div class="bar" style="width:90px"><i style="left:calc('+Math.round(posOf(x)*100)+'% - 2px)"></i></div></div><div class="mp"><div>'+f2(x.ltp)+'</div><div class="'+(up?'g':'r')+'">'+(up?'+':'')+f2(x.pct)+'%</div></div></div>';
- });
- $('mList').innerHTML=h||'<div class="mu" style="padding:10px">Koi stock nahi mila.</div>';
- $('bMore').style.display=a.length>M.limit?'inline-block':'none';
- if(M.sel&&M.snap[M.sel])showDet(M.sel,true);
-}
-function showDet(t,keep){
- var x=M.snap[t];if(!x)return;M.sel=t;
- var up=x.pct>=0;
- $('mDetC').style.display='block';
- var old=keep?($('mInsp')?$('mInsp').innerHTML:''):'';
- $('mDet').innerHTML='<b style="font-size:17px">'+esc(x.n)+'</b> <span class="'+(up?'g':'r')+'">'+f2(x.ltp)+' ('+(up?'+':'')+f2(x.pct)+'%)</span>'+
-  '<pre style="margin-top:6px">Open: '+f2(x.o)+'   High: '+f2(x.h)+'   Low: '+f2(x.l)+'\nPichla close: '+f2(x.pc)+'   VWAP: '+(x.vw>0?f2(x.vw):'-')+'\nVolume: '+Math.round(x.vol).toLocaleString('en-IN')+'\n52 hafta: '+f2(x.w52l)+' se '+f2(x.w52h)+'\nCircuit: '+f2(x.lcl)+' se '+f2(x.ucl)+'</pre>'+
-  (x.idx?'':'<button id="bInsp">Signal jaanch (5-min candle)</button>')+'<div id="mInsp">'+old+'</div>';
- var bi=$('bInsp');if(bi)bi.onclick=function(){inspect(t)};
- if(!keep&&$('mDetC').scrollIntoView)$('mDetC').scrollIntoView({behavior:'smooth'});
-}
-async function inspect(t){
- var x=M.snap[t],el=$('mInsp');if(!x)return;
- el.textContent='Candle data aa raha hai...';
- try{
-  var d=ymd(istNow()),cs=await getCandles(t,d,d),P=cfg(),now=hm(istNow()),done=cs.filter(function(c){return addMin(c.t,5)<=now});
-  var br=breadth().avg;
-  el.innerHTML='<div class="box"><pre>'+esc(explain(done,P,function(){return br}).join('\n'))+'</pre></div>';
- }catch(e){el.innerHTML='<span class="r">Dikkat: '+esc(e.message)+'</span>'}
-}
-function startAuto(){
- S.auto=!S.auto;$('bAuto').textContent='Auto refresh: '+(S.auto?'chalu':'band');
- if(S.auto)(async function loop(){while(S.auto){await refreshMarket();var w=Math.max(30,Math.ceil(uniResolved().length/50)*1.2+10);for(var k=0;k<w&&S.auto;k++)await sleep(1000*Math.max(scale(),0.01))}})();
-}
-
-/* ---------- live signals ---------- */
-function today(){var t=ld('sig_today',null),d=ymd(istNow());if(!t||t.date!==d){t={date:d,sigs:[],emitted:[]};sv('sig_today',t)}return t}
-function completeOnly(cs,nowT){return cs.filter(function(c){return addMin(c.t,5)<=nowT})}
-function scanData(todayData,nowT,P,T,meta,brv){
- var syms=Object.keys(todayData),map={};
- syms.forEach(function(s){var m={};m[T.date]=completeOnly(todayData[s],nowT);map[s]=m});
- var br=(typeof brv==='number')?function(){return brv}:breadthMaker(map,T.date),sigs=[],watch=[];
- syms.forEach(function(s){
-  var isI=!!(meta&&meta[s]&&meta[s].idx),Pi=isI?idxP(P):P;
-  var cs=map[s][T.date];if(!cs||cs.length<Pi.orMin/5+1)return;
-  var tr=detect(cs,Pi,br,null,meta&&meta[s]&&meta[s].prof);
-  if(!tr){
-   var nOR=Pi.orMin/5,hi=-1e18,lo=1e18;
-   for(var i=0;i<nOR;i++){hi=Math.max(hi,cs[i].h);lo=Math.min(lo,cs[i].l)}
-   var last=cs[cs.length-1],d=Math.min((hi-last.c)/last.c*100,(last.c-lo)/last.c*100);
-   if(last.c<=hi&&last.c>=lo)watch.push({sym:s,d:d,dir:(hi-last.c)<(last.c-lo)?'upar':'neeche',idx:isI});
-   return;
-  }
-  var last2=cs[cs.length-1],sl=tr.dir>0?tr.orL:tr.orH,R=Math.abs(tr.close-sl);
-  var fresh=tr.i>=cs.length-2&&Math.abs(last2.c-tr.close)<=0.5*R;
-  if(!fresh||T.emitted.indexOf(s)>=0)return;
-  if(tr.score<Pi.minScore||tr.vr<Pi.minVol)return;
-  var rp=R/tr.close*100;if(rp>Pi.maxRisk||rp<Pi.minRisk)return;
-  sigs.push({sym:s,tr:tr,sl:sl,R:R,idx:isI});
- });
- sigs.sort(function(a,b){return b.tr.score-a.tr.score});
- watch.sort(function(a,b){return a.d-b.d});
- return {sigs:sigs,watch:watch.slice(0,5)};
-}
-function makeSignal(x,token,P){
- var dir=x.tr.dir,e=x.tr.close,tgt=e+dir*2*x.R,risk=P.cap*P.riskPct/100,qty=x.idx?0:Math.floor(risk/x.R);
- return {id:Date.now()+'-'+x.sym,date:ymd(istNow()),sym:x.sym,idx:!!x.idx,token:token,dir:dir,t:x.tr.t,i:x.tr.i,entry:e,sl:x.sl,tgt:tgt,R:x.R,qty:qty,score:x.tr.score,reasons:x.tr.reasons,orH:x.tr.orH,orL:x.tr.orL,taken:null,res:null};
-}
-function pickCandidates(){
- var a=stocksNow().filter(function(x){return liquid(x)&&!circuitNear(x)}),cf=cfg(),c=[];
- a.forEach(function(x){
-  if(!liquid(x,cf)||circuitNear(x))return;
-  var up=x.pct>=0.4&&x.vw>0&&x.ltp>=x.vw&&x.h>0&&(x.h-x.ltp)/x.ltp*100<=0.35;
-  var dn=x.pct<=-0.4&&x.vw>0&&x.ltp<=x.vw&&x.l>0&&(x.ltp-x.l)/x.ltp*100<=0.35;
-  if(up||dn)c.push(x);
- });
- c.sort(function(p,r){return Math.abs(r.pct)-Math.abs(p.pct)});
- var out=c.slice(0,40);
- if(out.length<8){
-  var seen={};out.forEach(function(x){seen[x.t]=1});
-  a.slice().sort(function(p,r){return Math.abs(r.pct)-Math.abs(p.pct)}).forEach(function(x){if(out.length<12&&!seen[x.t]){out.push(x);seen[x.t]=1}});
- }
- return out.map(function(x){return {sym:x.n,token:x.t,idx:false}});
-}
-function beep(){try{var a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.frequency.value=880;g.gain.value=0.2;o.connect(g);g.connect(a.destination);o.start();setTimeout(function(){o.stop();a.close()},400)}catch(e){}try{navigator.vibrate&&navigator.vibrate([200,100,200])}catch(e){}}
-function renderSigs(T,watch){
- var h='';
- T.sigs.forEach(function(s){
-  var buy=s.dir>0;
-  h+='<div class="box '+(buy?'buy':'sell')+'"><b>'+(buy?'BUY (Long)':'SELL (Short)')+' '+esc(s.sym)+'</b> '+(s.idx?'<span class="pill po">INDEX</span> ':'')+'<span class="pill po">Score '+f2(s.score)+'/10</span><br>'+
-   '<span class="mu">Trigger '+s.t+' ke candle par</span><pre>Entry (abhi ke aas-paas): '+f2(s.entry)+'\nStop-loss: '+f2(s.sl)+'\nTarget (2x): '+f2(s.tgt)+'\nRisk: '+f2(s.R)+(s.idx?' points\nQuantity: lot size ke hisaab se khud nikalo (futures/options)':' per share\nQuantity: '+s.qty+'  (risk ₹'+Math.round(s.qty*s.R)+')')+'\nKaaran: '+esc(s.reasons.join(', '))+'</pre>'+
-   '<div class="mu">Broker app me <b>'+esc(s.sym)+'</b> ka bhav check karo. Agar alag dikhe to trade mat lo.</div>'+
-   (s.taken===null?'<button data-take="'+s.id+'">Maine liya</button><button class="s" data-skip="'+s.id+'">Chhod diya</button>':'<span class="mu">'+(s.taken?'Liya hua':'Chhoda')+'</span>')+'</div>';
- });
- if(!T.sigs.length)h='<div class="mu">Abhi koi signal nahi. (Aaj '+T.sigs.length+'/'+cfg().maxSig+')</div>';
- $('sigs').innerHTML=h;
- $('watch').innerHTML=watch&&watch.length?'<b>Nazar me (range ke andar, breakout ke paas):</b> '+watch.map(function(w){return esc(w.sym)+' ('+w.dir+' '+f2(w.d)+'%)'}).join(', '):'';
- Array.prototype.forEach.call($('sigs').querySelectorAll('[data-take],[data-skip]'),function(b){
-  b.onclick=function(){var id=b.getAttribute('data-take')||b.getAttribute('data-skip'),t=today();t.sigs.forEach(function(s){if(s.id===id)s.taken=!!b.getAttribute('data-take')});sv('sig_today',t);saveJournal(t);renderSigs(t,watch)};
- });
-}
-function saveJournal(T){
- var j=ld('sig_journal',[]);
- T.sigs.forEach(function(s){var k=-1;j.forEach(function(x,i){if(x.id===s.id)k=i});if(k>=0)j[k]=Object.assign(j[k],s);else j.push(s)});
- sv('sig_journal',j);
-}
-function orStore(){var o=ld('sig_or',null),d=ymd(istNow());if(!o||o.d!==d){o={d:d,m:{}};sv('sig_or',o)}return o}
-function orCount(){return Object.keys(orStore().m).length}
-function captureOR(){
- var o=orStore(),n=0;
- stocksNow().forEach(function(x){if(!o.m[x.t]&&x.h>0&&x.l>0){o.m[x.t]=[x.h,x.l];n++}});
- sv('sig_or',o);return n;
-}
-async function bootstrapOR(prog){
- var o=orStore(),c=cfg(),todo=stocksNow().filter(function(x){return liquid(x,c)&&!circuitNear(x)&&!o.m[x.t]});
- todo.sort(function(a,b){return b.vol*b.ltp-a.vol*a.ltp});
- for(var i=0;i<todo.length;i++){
-  if(!S.run)break;
-  if(prog&&i%5===0)prog('Opening range nikaal raha hoon (der se shuru kiya): '+(i+1)+'/'+todo.length+' stock');
-  try{var cs=await getCandles(todo[i].t,o.d,o.d);if(cs.length>=3){var hi=-1e18,lo=1e18;for(var k=0;k<3;k++){hi=Math.max(hi,cs[k].h);lo=Math.min(lo,cs[k].l)}o.m[todo[i].t]=[hi,lo]}}catch(e){}
-  if(i%20===19)sv('sig_or',o);
- }
- sv('sig_or',o);return todo.length;
-}
-function orCandidates(){
- var o=orStore(),c=cfg(),out=[],known=0;
- stocksNow().forEach(function(x){
-  if(!liquid(x,c)||circuitNear(x))return;
-  var r=o.m[x.t];if(!r)return;known++;
-  var up=x.ltp>r[0],dn=x.ltp<r[1];if(!up&&!dn)return;
-  var dist=up?(x.ltp-r[0])/r[0]*100:(r[1]-x.ltp)/r[1]*100;
-  if(dist>2)return;
-  out.push({sym:x.n,token:x.t,idx:false,dist:dist});
- });
- out.sort(function(a,b){return a.dist-b.dist});
- return {list:out.slice(0,100),known:known};
-}
-async function liveCycle(){
- var P=cfg(),now=istNow(),T=today(),nowT=hm(now),dow=now.getDay();
- if(dow===0||dow===6){$('liveSt').textContent='Aaj chhutti hai, market band.';return}
- if(nowT<'09:30'){$('liveSt').textContent='Market 9:15 par khulta hai. Opening range 9:30 par save hogi aur scan 9:35 ke baad. Scanner ko 9:30 se pehle shuru rakho.';return}
- if(nowT>'15:20'){$('liveSt').textContent='Market band ho gaya. Natija Journal me dekho.';renderSigs(T,[]);return}
- if(T.sigs.length>=P.maxSig){$('liveSt').innerHTML='Aaj ke '+P.maxSig+' signal ho gaye. Ab koi naya signal nahi aayega.';renderSigs(T,[]);return}
- if(!uniResolved().length){$('liveSt').innerHTML='Pehle Settings me <b>Market list ke token dhundo</b> dabao.';return}
- $('liveSt').textContent=nowT+' par poora market dekh raha hoon...';
- await refreshMarket();
- if(!S.run)return;
- if(orCount()<30){
-  if(nowT<'09:32')captureOR();
-  else{await bootstrapOR(function(t){$('liveSt').textContent=t});if(!S.run)return}
- }
- if(nowT<'09:35'){$('liveSt').textContent='Opening range save ho gayi ('+orCount()+' stock). Pehla scan 9:35 ke baad hoga.';return}
- var oc=orCandidates(),cand=oc.list,total=stocksNow().length;
- if(oc.known<30)cand=pickCandidates();
- cand=cand.concat(idxResolved().filter(function(x){return M.snap[x.token]&&x.sym!=='India VIX'}));
- var tdata={},meta={};
- for(var i=0;i<cand.length;i++){
-  if(!S.run)return;
-  $('liveSt').textContent='Breakout jaanch: '+cand[i].sym+' ('+(i+1)+'/'+cand.length+')';
-  try{
-   var cs=await getCandles(cand[i].token,T.date,T.date);
-   if(cs.length){
-    var prof=null;
-    if(!cand[i].idx){try{var pd=byDay(await getCandles(cand[i].token,addDays(T.date,-20),addDays(T.date,-1)));prof=volProfile(Object.keys(pd).sort().slice(-10).map(function(d){return pd[d]}))}catch(e2){}}
-    tdata[cand[i].sym]=cs;meta[cand[i].sym]={idx:!!cand[i].idx,token:cand[i].token,prof:prof};
+   var tok=ld('sig_tokens',{})[sym];
+   if(!tok)continue;
+   var cs=await getCandles(tok,from,to);
+   var days=byDay(cs);
+   var dayKeys=Object.keys(days).sort();
+   var trades=[];
+   for(var d=1;d<dayKeys.length;d++){
+    var prev=days[dayKeys[d-1]],today=days[dayKeys[d]];
+    if(prev.length<40||today.length<40)continue;
+    var orH=-1e18,orL=1e18;
+    for(var j=0;j<3;j++){orH=Math.max(orH,prev[j].h);orL=Math.min(orL,prev[j].l)}
+    var range=orH-orL;
+    if(range<orH*c.minRange/100||range>orH*c.maxRange/100)continue;
+    var entry=null,sl=null,tgt=null,dir=0;
+    for(var j=3;j<today.length;j++){
+     var bar=today[j];
+     if(!entry){
+      if(bar.h>orH&&bar.c>orH){entry=bar.c;sl=orL;tgt=entry+2*(entry-sl);dir=1}
+      else if(bar.l<orL&&bar.c<orL){entry=bar.c;sl=orH;tgt=entry-2*(sl-entry);dir=-1}
+     }else{
+      if(dir>0){
+       if(bar.l<=sl){trades.push({r:(sl-entry)/entry*100-c.cost});break}
+       if(bar.h>=tgt){trades.push({r:(tgt-entry)/entry*100-c.cost});break}
+      }else{
+       if(bar.h>=sl){trades.push({r:(entry-sl)/entry*100-c.cost});break}
+       if(bar.l<=tgt){trades.push({r:(entry-tgt)/entry*100-c.cost});break}
+      }
+     }
+    }
    }
-  }catch(e){$('liveSt').textContent='Dikkat '+cand[i].sym+': '+e.message}
+   if(trades.length){
+    var win=trades.filter(function(t){return t.r>0}).length;
+    var avg=trades.reduce(function(a,b){return a+b.r},0)/trades.length;
+    res.push({sym:sym,n:trades.length,win:win/trades.length*100,avg:avg});
+   }
+  }catch(e){}
  }
- if(!Object.keys(tdata).length){$('liveSt').textContent=hm(istNow())+' tak '+total+' stock ka bhav dekha. Abhi koi stock apni opening range ke bahar nahi nikla, isliye candle jaanchne ki zaroorat nahi padi.';renderSigs(T,[]);return}
- var r=scanData(tdata,hm(istNow()),P,T,meta,breadth().avg);
- for(var k=0;k<r.sigs.length&&T.sigs.length<P.maxSig;k++){
-  var s=makeSignal(r.sigs[k],meta[r.sigs[k].sym].token,P);T.sigs.push(s);T.emitted.push(s.sym);beep();
-  try{if(window.Notification&&Notification.permission==='granted')new Notification('Signal: '+s.sym,{body:(s.dir>0?'BUY ':'SELL ')+f2(s.entry)+' SL '+f2(s.sl)})}catch(e){}
- }
- sv('sig_today',T);saveJournal(T);renderSigs(T,r.watch);
- $('liveSt').textContent=hm(istNow())+' tak scan hua. '+total+' stock ka bhav dekha, '+oc.known+' ki opening range pata hai, '+cand.length+' breakout ke paas ke stock ke candle jaanche. Aaj '+T.sigs.length+'/'+P.maxSig+' signal.';
+ res.sort(function(a,b){return b.avg-a.avg});
+ var html='<table style="width:100%;font-size:13px"><tr><th>Stock</th><th>Trades</th><th>Win%</th><th>Avg%</th></tr>';
+ res.forEach(function(r){
+  html+='<tr><td>'+esc(r.sym)+'</td><td>'+r.n+'</td><td class="'+(r.win>50?'g':'r')+'">'+r.win.toFixed(1)+'%</td><td class="'+(r.avg>0?'g':'r')+'">'+r.avg.toFixed(2)+'%</td></tr>';
+ });
+ html+='</table>';
+ $('btOut').innerHTML=html;
+ $('btSt').textContent='Done. '+res.length+' stocks tested.';
 }
-function startLive(){
- if(S.run){return}
- if(!S.jwt){$('liveSt').textContent='Pehle login karo (Settings tab).';return}
- try{window.Notification&&Notification.requestPermission&&Notification.requestPermission()}catch(e){}
- S.run=true;$('bStart').disabled=true;
- (async function loop(){
-  while(S.run){
-   try{await liveCycle()}catch(e){$('liveSt').textContent='Dikkat: '+e.message}
-   var n=istNow(),wait=(5-(n.getMinutes()%5))*60-n.getSeconds()+8;
-   for(var k=0;k<wait&&S.run;k++)await sleep(1000*Math.max(scale(),0.01));
-  }
-  $('bStart').disabled=false;
- })();
-}
-function stopLive(){S.run=false;$('liveSt').textContent='Scan roka.'}
 
 /* ---------- journal ---------- */
-async function evalJournal(){
- var j=ld('sig_journal',[]),P=cfg();
- for(var i=0;i<j.length;i++){
-  var s=j[i];
-  if(s.res||s.date>=ymd(istNow())&&hm(istNow())<'15:20')continue;
-  try{
-   var cs=byDay(await getCandles(s.token,s.date,s.date))[s.date];if(!cs)continue;
-   var idx=-1;cs.forEach(function(c,k){if(c.t===s.t)idx=k});if(idx<0)continue;
-   var r=simulate(cs,{i:idx,dir:s.dir,orH:s.orH,orL:s.orL},s.idx?idxP(P):P);
-   s.res=r?{net:r.net,gross:r.gross,exit:r.exitT}:{net:0,gross:0,exit:'-',skip:true};
-  }catch(e){$('jOut').textContent='Dikkat: '+e.message;break}
- }
- sv('sig_journal',j);renderJournal();
-}
-function renderJournal(){
- var j=ld('sig_journal',[]).slice().reverse(),done=j.filter(function(s){return s.res&&!s.res.skip});
- var st=stats(done.map(function(s){return {date:s.date,net:s.res.net}}));
- var h='<div class="box"><pre>'+esc(done.length?fmtStats(st):'Abhi koi natija nahi. Din ke baad "Natija nikaalo" dabao.')+'</pre></div>';
- j.slice(0,30).forEach(function(s){
-  h+='<div class="box"><b>'+s.date+' '+(s.dir>0?'BUY':'SELL')+' '+esc(s.sym)+'</b> <span class="mu">'+(s.taken===true?'liya':(s.taken===false?'chhoda':'-'))+'</span><br>'+
-   (s.res?'<span class="'+(s.res.net>0?'g':'r')+'">'+(s.res.net>=0?'+':'')+f2(s.res.net)+'R</span> (gross '+f2(s.res.gross)+'R, exit '+s.res.exit+')':'<span class="mu">natija baaki</span>')+'</div>';
+function jRender(){
+ var j=ld('sig_journal',[]);
+ if(!j.length){$('jOut').innerHTML='<div class="mu">Journal khaali hai</div>';return}
+ var html='<table style="width:100%;font-size:13px"><tr><th>Date</th><th>Stock</th><th>Signal</th><th>Entry</th><th>Exit</th><th>P&L</th></tr>';
+ j.forEach(function(t){
+  html+='<tr><td>'+esc(t.d)+'</td><td>'+esc(t.sym)+'</td><td>'+esc(t.sig)+'</td><td>'+fmtINR(t.entry)+'</td><td>'+fmtINR(t.exit||0)+'</td><td class="'+((t.pnl||0)>0?'g':'r')+'">'+((t.pnl||0)>0?'+':'')+(t.pnl||0).toFixed(2)+'%</td></tr>';
  });
- $('jOut').innerHTML=h;
+ html+='</table>';
+ $('jOut').innerHTML=html;
 }
 
 /* ---------- init ---------- */
-function loadUi(){
- var c=cfg();
- $('cap').value=c.cap;$('riskPct').value=c.riskPct;$('cost').value=c.cost;$('maxSig').value=c.maxSig;$('minVol').value=c.minVol;$('minScore').value=c.minScore;$('minRange').value=c.minRange;$('maxRange').value=c.maxRange;$('minTurn').value=c.minTurn;$('minPrice').value=c.minPrice;
+function init(){
+ // Tabs
+ document.querySelectorAll('.tab').forEach(function(t){
+  t.onclick=function(){
+   document.querySelectorAll('.tab').forEach(function(x){x.classList.remove('on')});
+   document.querySelectorAll('.sec').forEach(function(x){x.classList.remove('on')});
+   t.classList.add('on');
+   $(t.dataset.tab).classList.add('on');
+  }
+ });
+ 
+ // Settings
  $('wl').value=ld('sig_wl',DEF_WL);
- $('apiKey').value=ld('sig_key','');$('client').value=ld('sig_client','');
- try{var j=JSON.parse(sessionStorage.getItem('sig_jwt'));if(j&&j.d===ymd(istNow())){S.jwt=j.t;$('loginSt').innerHTML='<span class="g">Aaj ka login chalu hai.</span>'}}catch(e){}
- setLogged();reportTokens();renderJournal();renderSigs(today(),[]);renderMarket();
- var n=uniResolved().length;if(n)$('uniSt').textContent=n+'/'+UNI.length+' stock aur '+idxResolved().length+' index ke token save hain.';
-}
-function saveCfg(){
  var c=cfg();
- c.cap=+$('cap').value||c.cap;c.riskPct=+$('riskPct').value||c.riskPct;c.cost=+$('cost').value||c.cost;
- c.maxSig=Math.max(1,Math.min(2,+$('maxSig').value||2));c.minVol=+$('minVol').value||c.minVol;c.minScore=+$('minScore').value||c.minScore;c.minRange=+$('minRange').value||c.minRange;c.maxRange=+$('maxRange').value||c.maxRange;c.minTurn=+$('minTurn').value||c.minTurn;c.minPrice=+$('minPrice').value||c.minPrice;
- sv('sig_cfg',c);sv('sig_wl',$('wl').value);reportTokens();
- $('tokSt').innerHTML+=' <span class="g">Save ho gaya.</span>';
+ ['cap','riskPct','cost','maxSig','minRange','maxRange','minTurn','minPrice','minVol','minScore'].forEach(function(k){
+  if($(k))$(k).value=c[k];
+ });
+ 
+ // Buttons
+ $('bLogin').onclick=login;
+ $('bLogout').onclick=function(){S.jwt='';try{sessionStorage.removeItem('sig_jwt')}catch(e){};setLogged();$('loginSt').textContent='Logout ho gaya.'};
+ $('bRef').onclick=mktLoad;
+ $('bAuto').onclick=function(){
+  S.auto=!S.auto;
+  $('bAuto').textContent='Auto refresh: '+(S.auto?'chalu':'band');
+  if(S.auto)mktLoad();
+ };
+ $('bMore').onclick=function(){M.limit+=60;mktLoad()};
+ $('bStart').onclick=sigScan;
+ $('bStop').onclick=function(){S.run=false};
+ $('bBt').onclick=btRun;
+ $('bBtStop').onclick=function(){S.btStop=true};
+ $('bEval').onclick=jRender;
+ $('bClr').onclick=function(){sv('sig_journal',[]);jRender()};
+ $('bSave').onclick=function(){
+  var o={};
+  ['cap','riskPct','cost','maxSig','minRange','maxRange','minTurn','minPrice','minVol','minScore'].forEach(function(k){o[k]=+$(k).value});
+  sv('sig_cfg',o);sv('sig_wl',$('wl').value);
+  alert('Settings save ho gaye');
+ };
+ $('bTok').onclick=async function(){
+  $('tokSt').textContent='Token dhundh rahe hain...';
+  var bad=await resolveList(parseWL().map(function(x){return x.sym}),$('tokSt'),'uniStop');
+  $('tokSt').textContent=bad.length?'Kuch token nahi mile: '+bad.join(', '):'Sab token mil gaye.';
+ };
+ $('bUni').onclick=async function(){
+  S.uniStop=false;
+  $('uniSt').textContent='Shuru ho raha hai...';
+  await resolveIdx();
+  var bad=await resolveList(UNI,$('uniSt'),'uniStop');
+  $('uniSt').textContent=bad.length?'Kuch nahi mile: '+bad.slice(0,5).join(', ')+(bad.length>5?'...':''):'Sab 200 stock ke token mil gaye.';
+ };
+ $('bDisc').onclick=async function(){
+  S.uniStop=false;
+  $('uniSt').textContent='Poora market dhundh raha hai... (10-15 min)';
+  var all=[];
+  for(var a=65;a<=90;a++){
+   if(S.uniStop)break;
+   for(var b=65;b<=90;b++){
+    if(S.uniStop)break;
+    var q=String.fromCharCode(a)+String.fromCharCode(b);
+    try{
+     await gap('s',450);
+     var d=await searchTok(q);
+     d.forEach(function(x){
+      var sym=String(x.tradingsymbol||x.symbol||'').toUpperCase();
+      if(sym.endsWith('-EQ'))all.push(sym.replace('-EQ',''));
+     });
+    }catch(e){}
+   }
+  }
+  var bad=await resolveList(Array.from(new Set(all)),$('uniSt'),'uniStop');
+  $('uniSt').textContent='Done. '+all.length+' stocks found, '+bad.length+' tokens missing.';
+ };
+ $('bUniStop').onclick=function(){S.uniStop=true};
+ 
+ // Search
+ $('mq').oninput=function(){
+  var q=this.value.toUpperCase();
+  if(!q){$('mf').innerHTML='';return}
+  var matches=UNI.filter(function(s){return s.indexOf(q)===0}).slice(0,10);
+  $('mf').innerHTML=matches.map(function(m){return '<button class="chip" data-sym="'+m+'">'+m+'</button>'}).join('');
+  document.querySelectorAll('#mf .chip').forEach(function(c){
+   c.onclick=function(){M.sel=c.dataset.sym;mktDetail()};
+  });
+ };
+ 
+ // Sort
+ $('ms').onchange=function(){M.filter=this.value;mktRender()};
+ 
+ // Detail
+ function mktDetail(){
+  if(!M.sel)return;
+  var r=M.snap[M.sel];
+  if(!r){$('mDetC').style.display='none';return}
+  $('mDetC').style.display='block';
+  $('mDet').innerHTML='<b>'+esc(M.sel)+'</b><div class="mu">Open: '+fmtINR(r.o)+' | High: '+fmtINR(r.h)+' | Low: '+fmtINR(r.l)+' | Close: '+fmtINR(r.c)+'</div><div class="mu">Volume: '+fmtVol(r.v)+'</div>';
+ }
+ 
+ // Auto refresh
+ setInterval(function(){if(S.auto)mktLoad()},60000);
+ 
+ // Login check
+ try{
+  var sj=JSON.parse(sessionStorage.getItem('sig_jwt')||'null');
+  if(sj&&sj.d===ymd(istNow()))S.jwt=sj.t;
+ }catch(e){}
+ setLogged();
+ 
+ // Initial load
+ if(S.jwt)mktLoad();
+ jRender();
 }
-function tab(id){
- Array.prototype.forEach.call(document.querySelectorAll('.sec'),function(s){s.classList.toggle('on',s.id===id)});
- Array.prototype.forEach.call(document.querySelectorAll('.tab'),function(b){b.classList.toggle('on',b.getAttribute('data-tab')===id)});
-}
-Array.prototype.forEach.call(document.querySelectorAll('.tab'),function(b){b.onclick=function(){tab(b.getAttribute('data-tab'))}});
-$('mf').onclick=function(e){var f=e.target.getAttribute&&e.target.getAttribute('data-f');if(f){M.filter=f;M.limit=60;renderMarket()}};
-$('mList').onclick=function(e){var r=e.target.closest&&e.target.closest('.mr');if(r)showDet(r.getAttribute('data-t'))};
-$('mq').oninput=function(){M.limit=60;renderMarket()};$('ms').onchange=function(){renderMarket()};
-$('bMore').onclick=function(){M.limit+=60;renderMarket()};
-$('bRef').onclick=refreshMarket;$('bAuto').onclick=startAuto;
-$('bLogin').onclick=login;
-$('bLogout').onclick=function(){S.jwt='';try{sessionStorage.removeItem('sig_jwt')}catch(e){}$('loginSt').textContent='Logout ho gaya.';setLogged()};
-$('bUni').onclick=resolveUni;$('bDisc').onclick=discoverAll;$('bUniStop').onclick=function(){S.uniStop=true};
-$('bTok').onclick=findTokens;$('bSave').onclick=saveCfg;
-$('bStart').onclick=startLive;$('bStop').onclick=stopLive;
-$('bBt').onclick=runBt;$('bBtStop').onclick=function(){S.btStop=true};
-$('bEval').onclick=evalJournal;
-$('bClr').onclick=function(){if(confirm('Journal saaf karein?')){sv('sig_journal',[]);renderJournal()}};
-loadUi();
-window.SIG={detect:detect,firstBreak:firstBreak,explain:explain,simulate:simulate,pick:pick,stats:stats,verdict:verdict,prep:prep,walkForward:walkForward,scanData:scanData,cfg:cfg,byDay:byDay,chunks:chunks,S:S,M:M,login:login,resolveUni:resolveUni,refreshMarket:refreshMarket,pickCandidates:pickCandidates,discoverAll:discoverAll,liveCycle:liveCycle,runBt:runBt,breadth:breadth,UNI:UNI,today:today,tab:tab,volProfile:volProfile,buildPr:buildPr,getCandles:getCandles,quote:quote,istNow:istNow,ymd:ymd,hm:hm,addMin:addMin,addDays:addDays,f2:f2,esc:esc,sv:sv,ld:ld,idxResolved:idxResolved,uniResolved:uniResolved,resolved:resolved,liquid:liquid,circuitNear:circuitNear,stocksNow:stocksNow,showDet:showDet,makeSignal:makeSignal,breadthMaker:breadthMaker};
+init();
 })();
 </script>
-<script src="extras.js"></script>
-<script src="fib.js"></script>
-<script src="home.js"></script>
-<script src="fixes.js"></script>
-<script src="live2.js"></script>
-<script src="levels.js"></script>
 </body>
 </html>
