@@ -2,8 +2,20 @@
   "appId": "com.jhulan.marketscanner",
   "appName": "Market Scanner",
   "webDir": "www",
-  "server": { "androidScheme": "https" },
+  "server": { 
+    "androidScheme": "https",
+    "cleartext": true
+  },
   "plugins": {
-    "CapacitorHttp": { "enabled": true }
+    "CapacitorHttp": { 
+      "enabled": true,
+      "shouldEncodeUrlParams": true
+    },
+    "CapacitorCookies": {
+      "enabled": true
+    }
+  },
+  "android": {
+    "allowMixedContent": true
   }
 }
