@@ -164,6 +164,7 @@ pre{white-space:pre-wrap;margin:0;font:12.5px/1.5 ui-monospace,monospace}
 
 <script>
 // ==================== LIVE TRADING CODE ====================
+// ==================== LIVE TRADING CODE (FIXED) ====================
 var liveCfg = {
     jwt: localStorage.getItem('live_jwt') || '',
     key: localStorage.getItem('live_key') || '',
@@ -201,6 +202,23 @@ function generateTOTP(secret) {
     } catch(e) { return null; }
 }
 
+// FIXED HEADERS - Angel One ke liye complete headers
+function getLiveHeaders(auth) {
+    var h = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        'X-UserType': 'USER',
+        'X-SourceID': 'WEB',
+        'X-SourceName': 'WEB',
+        'X-ClientLocalIP': '192.168.1.1',
+        'X-ClientPublicIP': '103.10.20.30',
+        'X-MACAddress': 'AA:BB:CC:DD:EE:FF',
+        'X-PrivateKey': liveCfg.key
+    };
+    if(auth) h['Authorization'] = 'Bearer ' + liveCfg.jwt;
+    return h;
+}
+
 async function liveLogin() {
     var apiKey = document.getElementById('liveApiKey').value;
     var clientId = document.getElementById('liveClientId').value;
@@ -218,15 +236,7 @@ async function liveLogin() {
     try {
         var response = await fetch('https://apiconnect.angelone.in/rest/auth/angelbroking/user/v1/loginByPassword', {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Accept': 'application/json',
-                'X-SourceName': 'WEB',
-                'X-ClientLocalIP': '192.168.1.1',
-                'X-ClientPublicIP': '103.10.20.30',
-                'X-MACAddress': 'AA:BB:CC:DD:EE:FF',
-                'X-PrivateKey': apiKey
-            },
+            headers: getLiveHeaders(false),
             body: JSON.stringify({
                 clientcode: clientId,
                 password: password,
@@ -255,6 +265,124 @@ async function liveLogin() {
     }
 }
 
+async function getLiveQuote(token) {
+    try {
+        var response = await fetch('https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote/', {
+            method: 'POST',
+            headers: getLiveHeaders(true),
+            body: JSON.stringify({
+                mode: 'FULL',
+                exchangeTokens: { 'NSE': [token] }
+            })
+        });
+        
+        var data = await response.json();
+        if (data.status && data.data && data.data.fetched && data.data.fetched.length > 0) {
+            return data.data.fetched[0];
+        }
+    } catch(e) { console.error(e); }
+    return null;
+}
+
+async function liveScan() {
+    if (!liveCfg.isLoggedIn) {
+        alert('Pehle login karo!');
+        return;
+    }
+    
+    var stocks = [
+        {sym: 'RELIANCE', token: '2885'},
+        {sym: 'TCS', token: '11536'},
+        {sym: 'HDFCBANK', token: '1333'},
+        {sym: 'ICICIBANK', token: '4963'},
+        {sym: 'INFY', token: '1594'},
+        {sym: 'SBIN', token: '3045'},
+        {sym: 'NIFTY', token: '99926000'},
+        {sym: 'BANKNIFTY', token: '99926009'}
+    ];
+    
+    var container = document.getElementById('liveSignals');
+    container.innerHTML = '<p style="color:var(--mu);text-align:center;">⏳ Scanning...</p>';
+    
+    var signals = [];
+    
+    for (var i = 0; i < stocks.length; i++) {
+        var quote = await getLiveQuote(stocks[i].token);
+        if (quote) {
+            var ltp = parseFloat(quote.ltp);
+            var open = parseFloat(quote.open);
+            var high = parseFloat(quote.high);
+            var low = parseFloat(quote.low);
+            var change = ((ltp - open) / open * 100).toFixed(2);
+            
+            var vwap = (high + low + parseFloat(quote.close)) / 3;
+            
+            var signal = null;
+            var reason = '';
+            
+            if (ltp > vwap * 1.001 && change > 0.5) {
+                signal = 'BUY';
+                reason = 'Strong momentum (+' + change + '%), Above VWAP';
+            } else if (ltp < vwap * 0.999 && change < -0.5) {
+                signal = 'SELL';
+                reason = 'Weak momentum (' + change + '%), Below VWAP';
+            }
+            
+            if (signal) {
+                signals.push({
+                    sym: stocks[i].sym,
+                    sig: signal,
+                    price: ltp,
+                    chg: change,
+                    reason: reason,
+                    time: new Date().toLocaleTimeString('en-IN', {hour: '2-digit', minute:'2-digit'})
+                });
+            }
+        }
+        await new Promise(r => setTimeout(r, 1000));
+    }
+    
+    if (signals.length === 0) {
+        container.innerHTML = '<p style="color:var(--mu);text-align:center;">No strong signals (±0.5% move needed)</p>';
+    } else {
+        container.innerHTML = signals.map(function(s) {
+            return '<div style="background:' + (s.sig === 'BUY' ? '#12301f' : '#3a1717') + ';border-left:4px solid ' + (s.sig === 'BUY' ? '#3ddc84' : '#ff5252') + ';padding:10px;margin:8px 0;border-radius:8px;">' +
+                '<div style="display:flex;justify-content:space-between;"><b>' + s.sym + '</b><span style="color:' + (s.sig === 'BUY' ? '#3ddc84' : '#ff5252') + ';font-weight:bold;">' + s.sig + '</span></div>' +
+                '<div style="font-size:22px;color:#ff9933;margin:5px 0;">₹' + s.price.toFixed(2) + '</div>' +
+                '<div style="font-size:12px;color:#9aa7b0;">' + s.reason + ' | ' + s.time + '</div>' +
+                '</div>';
+        }).join('');
+    }
+}
+
+function startAutoScan() {
+    if (liveCfg.scanInterval) clearInterval(liveCfg.scanInterval);
+    liveCfg.autoScan = true;
+    liveCfg.scanInterval = setInterval(liveScan, 300000);
+    document.getElementById('autoBtn').textContent = '⏸️ Stop Auto-Scan';
+    document.getElementById('autoBtn').style.background = '#ff5252';
+}
+
+function stopAutoScan() {
+    liveCfg.autoScan = false;
+    if (liveCfg.scanInterval) clearInterval(liveCfg.scanInterval);
+    document.getElementById('autoBtn').textContent = '▶️ Start Auto-Scan (5 min)';
+    document.getElementById('autoBtn').style.background = '#2b333b';
+}
+
+function toggleAutoScan() {
+    if (liveCfg.autoScan) stopAutoScan();
+    else startAutoScan();
+}
+
+// Auto-login check
+if (liveCfg.jwt) {
+    liveCfg.isLoggedIn = true;
+    document.getElementById('apiForm').style.display = 'none';
+    document.getElementById('liveStatus').className = 'status connected';
+    document.getElementById('liveStatus').textContent = '✅ Auto-Connected (Saved)';
+     }
+ 
 async function getLiveQuote(token) {
     try {
         var response = await fetch('https://apiconnect.angelone.in/rest/secure/angelbroking/market/v1/quote/', {
