@@ -35,7 +35,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Android SDK licenses accept karo (runner me SDK pehle se hai)
+      - name: Android SDK licenses accept karo
         run: |
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_HOME/build-tools" || true
@@ -46,6 +46,7 @@ jobs:
           mkdir -p www
           cp index.html www/index.html
           for f in extras.js fib.js home.js fixes.js live2.js levels.js sw.js; do [ -f "$f" ] && cp "$f" "www/$f" || true; done
+          # CryptoJS aur Axios CDN links already index.html me hain
           ls -la www
 
       - name: Capacitor install
@@ -72,7 +73,7 @@ jobs:
           }
           JAVA
           MANIFEST=android/app/src/main/AndroidManifest.xml
-          grep -q POST_NOTIFICATIONS "$MANIFEST" || sed -i 's#<application#<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <application#' "$MANIFEST"
+          grep -q POST_NOTIFICATIONS "$MANIFEST" || sed -i 's#<application#<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application#' "$MANIFEST"
           sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/; s/versionName \"1.0\"/versionName \"1.${{ github.run_number }}\"/" android/app/build.gradle
           npx cap sync android
 
@@ -124,3 +125,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "apk-${{ github.run_number }}" market-scanner.apk --title "Market Scanner ${{ github.run_number }}" --notes "Auto build ${{ github.run_number }}"
+          
